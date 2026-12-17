@@ -28,6 +28,33 @@ def USD(v: float) -> str:
 
 st.set_page_config(page_title="Quant SharpeScope", page_icon="📈", layout="wide")
 
+# Light-touch styling on top of .streamlit/config.toml: softer cards, calmer type, friendlier welcome.
+st.markdown("""
+<style>
+.block-container {padding-top: 2.2rem; max-width: 1180px;}
+h1, h2, h3 {letter-spacing: -0.01em;}
+[data-testid="stMetric"] {background: #FFFFFF; border: 1px solid #E3E8E5; border-radius: 14px;
+    padding: 14px 16px;}
+[data-testid="stMetricLabel"] p {font-size: 0.85rem; color: #52605B;}
+[data-testid="stSidebar"] h2 {font-size: 1.02rem; margin-top: 0.6rem;}
+.qss-hero {padding: 8px 0 18px;}
+.qss-kicker {color: #0F766E; font-weight: 600; font-size: 0.9rem; letter-spacing: 0.02em;}
+.qss-hero h1 {font-size: 2.5rem; line-height: 1.12; margin: 6px 0 10px; max-width: 18ch;}
+.qss-hero p {font-size: 1.12rem; color: #3F4A46; max-width: 56ch; margin: 0;}
+.qss-steps {display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 22px 0 8px;}
+.qss-card {background: #FFFFFF; border: 1px solid #E3E8E5; border-radius: 14px; padding: 16px 18px;}
+.qss-card b {display: block; font-size: 1rem; margin-bottom: 4px;}
+.qss-card span {color: #52605B; font-size: 0.93rem; line-height: 1.45;}
+.qss-num {display: inline-flex; width: 26px; height: 26px; border-radius: 50%; background: #DDEFEA;
+    color: #0F766E; font-weight: 700; align-items: center; justify-content: center; margin-bottom: 8px;}
+.qss-verdict {background: #FFFFFF; border: 1px solid #E3E8E5; border-left: 5px solid #0F766E;
+    border-radius: 14px; padding: 16px 20px; margin: 4px 0 16px; font-size: 1.08rem; line-height: 1.5;}
+@media (max-width: 760px) {.qss-steps {grid-template-columns: 1fr;} .qss-hero h1 {font-size: 1.9rem;}}
+</style>
+""", unsafe_allow_html=True)
+
+SAMPLE_PRESET = "Vanguard core (60/30/10)"
+
 
 # ================================================================ cached work
 @st.cache_data(ttl=900, show_spinner=False)  # re-download prices at most every 15 minutes
@@ -93,18 +120,21 @@ def md(text: str) -> str:
 
 # ================================================================ sidebar
 with st.sidebar:
-    st.header("1 · Pick your assets")
+    view = st.radio("View", ["Simple", "Advanced"], horizontal=True, label_visibility="collapsed",
+                    help="Simple hides the expert settings and uses sensible defaults. Switch any time.")
+    simple = view == "Simple"
+    st.header("1 · Choose your investments")
     preset = st.selectbox("Start from a ready-made portfolio", ["Custom"] + list(PRESETS), index=1)
     base = PRESETS.get(preset, PRESETS["Vanguard core (60/30/10)"])
     defaults = PRESET_SETTINGS.get(preset, {})
     chosen = st.multiselect("Assets (type to search: stocks, ETFs, bonds, crypto)",
                             options=list(dict.fromkeys(list(CATALOG) + list(base))),
                             default=list(base), format_func=label, key=f"assets::{preset}")
-    extra = st.text_input("Any other Yahoo tickers (comma-separated)", placeholder="e.g. AAPL, MSFT, DOT-USD",
-                          key=f"extra::{preset}")
+    extra = st.text_input("Anything else? Type tickers (comma-separated)", placeholder="e.g. AAPL, MSFT, DOT-USD",
+                          key=f"extra::{preset}", help="Any Yahoo Finance symbol works: stocks, ETFs, crypto.")
     tickers = list(dict.fromkeys(chosen + [clean_ticker(t) for t in extra.split(",") if t.strip()]))
 
-    st.header("2 · Enter your holdings")
+    st.header("2 · How much of each?")
     kind = st.radio("Enter as", ["weights", "dollars", "shares"], horizontal=True,
                     format_func={"weights": "% weights", "dollars": "$ amounts", "shares": "Shares"}.get,
                     help="Dollar amounts or share counts are turned into weights automatically. "
@@ -126,40 +156,54 @@ with st.sidebar:
         total = float(edited[col].fillna(0).sum())
         st.caption(f"Total: {total:.1f}%" + ("" if abs(total - 100) < 0.05 else " (will be scaled to 100%)"))
 
-    st.header("3 · Settings")
+    st.header("3 · Time period")
     start = st.date_input("Start date (the day you bought)", dt.date.fromisoformat(defaults.get("start", "2021-01-01")),
                           min_value=dt.date(2000, 1, 1), max_value=dt.date.today() - dt.timedelta(days=30),
                           key=f"start::{preset}")
     end = st.date_input("End date", dt.date.today(), min_value=dt.date(2000, 2, 1), max_value=dt.date.today(),
                         key=f"end::{preset}")
-    reb_keys = list(REBALANCE)
-    rebalance = st.selectbox("Rebalancing", reb_keys, index=reb_keys.index(defaults.get("rebalance", "daily")),
-                             format_func=REBALANCE.get, key=f"reb::{preset}",
-                             help="'Never' = buy once and hold, like a brokerage account or a Bloomberg shares portfolio.")
     bench_opts = ["None"] + list(dict.fromkeys(["VOO", "IVV", "VTI", "QQQ", "BTC-USD"] + tickers))
-    benchmark = st.selectbox("Benchmark (to compare against)", bench_opts,
-                             index=bench_opts.index(defaults.get("benchmark", "VOO")), key=f"bench::{preset}")
-    with st.expander("Risk settings"):
-        rf = st.number_input("Risk-free rate (% per year)", 0.0, 20.0, 4.0, 0.25,
-                             help="Use the current 3-month Treasury bill yield.") / 100
-        value = st.number_input("Portfolio value ($)", 100.0, 1e9, 10_000.0, 1_000.0, format="%.0f",
-                                disabled=kind != "weights", help="Taken from your $ amounts or shares if you used those.")
-        var_level = st.select_slider("VaR confidence", options=[0.90, 0.95, 0.99], value=0.95,
-                                     format_func=lambda x: f"{x:.0%}")
-        max_weight = st.slider("Optimizer: max % in any one asset", 10, 100, 100, 5) / 100
-    with st.expander("Monte Carlo & stress tests"):
-        mc_years = st.slider("Years to simulate", 1, 40, 10)
-        mc_contribution = st.number_input("Monthly contribution ($)", 0.0, 1e7, 0.0, 50.0)
-        mc_goal = st.number_input("Goal ($, optional)", 0.0, 1e10, 0.0, 1_000.0, format="%.0f")
-        use_hist = st.checkbox("Use my portfolio's past average return", value=True,
-                               help="Untick to set your own long-run return, so a lucky or unlucky "
-                                    "history doesn't dominate the forecast.")
-        mc_return = None if use_hist else st.slider("Expected annual return (%)", -5.0, 20.0, 7.0, 0.5) / 100
-        run_stress = st.checkbox("Run stress tests & crisis replays", value=True,
-                                 help="Downloads S&P 500, 10-year Treasury yield and price history since 2000.")
+    benchmark = st.selectbox("Compare against", bench_opts,
+                             index=bench_opts.index(defaults.get("benchmark", "VOO")), key=f"bench::{preset}",
+                             help="VOO tracks the S&P 500, the usual yardstick for US stocks.")
 
-    learn = st.toggle("📘 Learning mode", value=False, help="Opens every explanation box automatically.")
-    go = st.button("Analyze", type="primary")
+    # Simple view keeps these defaults; Advanced view shows every knob.
+    reb_keys = list(REBALANCE)
+    rebalance = defaults.get("rebalance", "daily")
+    rf, value, var_level, max_weight = 0.04, 10_000.0, 0.95, 1.0
+    mc_years, mc_contribution, mc_goal, mc_return, run_stress = 10, 0.0, 0.0, None, True
+    if not simple:
+        st.header("4 · Advanced settings")
+        rebalance = st.selectbox("Rebalancing", reb_keys, index=reb_keys.index(rebalance),
+                                 format_func=REBALANCE.get, key=f"reb::{preset}",
+                                 help="'Never' = buy once and hold, like a brokerage account or a Bloomberg shares portfolio.")
+        with st.expander("Risk settings"):
+            rf = st.number_input("Risk-free rate (% per year)", 0.0, 20.0, 4.0, 0.25,
+                                 help="Use the current 3-month Treasury bill yield.") / 100
+            value = st.number_input("Portfolio value ($)", 100.0, 1e9, 10_000.0, 1_000.0, format="%.0f",
+                                    disabled=kind != "weights",
+                                    help="Taken from your $ amounts or shares if you used those.")
+            var_level = st.select_slider("VaR confidence", options=[0.90, 0.95, 0.99], value=0.95,
+                                         format_func=lambda x: f"{x:.0%}")
+            max_weight = st.slider("Optimizer: max % in any one asset", 10, 100, 100, 5) / 100
+        with st.expander("Monte Carlo & stress tests"):
+            mc_years = st.slider("Years to simulate", 1, 40, 10)
+            mc_contribution = st.number_input("Monthly contribution ($)", 0.0, 1e7, 0.0, 50.0)
+            mc_goal = st.number_input("Goal ($, optional)", 0.0, 1e10, 0.0, 1_000.0, format="%.0f")
+            use_hist = st.checkbox("Use my portfolio's past average return", value=True,
+                                   help="Untick to set your own long-run return, so a lucky or unlucky "
+                                        "history doesn't dominate the forecast.")
+            mc_return = None if use_hist else st.slider("Expected annual return (%)", -5.0, 20.0, 7.0, 0.5) / 100
+            run_stress = st.checkbox("Run stress tests & crisis replays", value=True,
+                                     help="Downloads S&P 500, 10-year Treasury yield and price history since 2000.")
+    elif kind == "weights":
+        value = st.number_input("Pretend portfolio size ($)", 100.0, 1e9, 10_000.0, 1_000.0, format="%.0f",
+                                help="Used to show results in dollars. Doesn't need to be your real balance.")
+
+    st.write("")
+    learn = st.toggle("📘 Explain everything as I go", value=simple,
+                      help="Opens every explanation box automatically. Great if you're new.")
+    go = st.button("Analyze my portfolio", type="primary", use_container_width=True)
 
 if go:
     vals = dict(zip(edited["Ticker"], edited[col].fillna(0)))
@@ -182,20 +226,50 @@ def explain(title: str, body: str):
 
 
 # ================================================================ main page
-st.title("📈 Quant SharpeScope")
-st.caption("**QSS** · Portfolio risk, stress tests, Monte Carlo and optimization for stocks, ETFs and crypto. "
-           "Built for quants, made to teach. Data: Yahoo Finance. Educational use only, not investment advice.")
+def sample_params() -> dict:
+    """A ready-to-run example so first-time visitors see results with one click."""
+    return {"holdings": dict(PRESETS[SAMPLE_PRESET]), "kind": "weights", "start": "2021-01-01",
+            "end": str(dt.date.today()), "rebalance": "daily", "rf": 0.04, "value": 10_000.0, "var_level": 0.95,
+            "max_weight": 1.0, "benchmark": "VOO", "stress": True, "mc_years": 10, "mc_contribution": 0.0,
+            "mc_return": None, "mc_goal": None}
+
 
 params = st.session_state.get("params")
 if not params:
-    st.info("**How to use:** 1) pick assets or a ready-made portfolio on the left, 2) enter weights, dollars or "
-            "shares, 3) press **Analyze**. Turn on **📘 Learning mode** to see an explanation next to every number.")
-    explain("New to this? Start here",
+    st.markdown("""
+<div class="qss-hero">
+  <div class="qss-kicker">QUANT SHARPESCOPE · FREE PORTFOLIO CHECKUP</div>
+  <h1>See how your portfolio really performs.</h1>
+  <p>Pick a few investments and get your return, your risk and how you'd do in a crash, all
+  explained in plain English. No finance degree needed.</p>
+</div>
+""", unsafe_allow_html=True)
+    b1, b2, _ = st.columns([1.1, 1.4, 2])
+    if b1.button("▶ Try a sample portfolio", type="primary", use_container_width=True):
+        st.session_state.params = sample_params()
+        st.rerun()
+    b2.caption("60% US stocks · 30% world stocks · 10% bonds, since 2021. "
+               "Or build your own in the panel on the left.")
+    st.markdown("""
+<div class="qss-steps">
+  <div class="qss-card"><div class="qss-num">1</div><b>Choose investments</b>
+    <span>Start from a ready-made mix or type any stock, ETF or crypto.</span></div>
+  <div class="qss-card"><div class="qss-num">2</div><b>Say how much of each</b>
+    <span>Use percentages, dollar amounts or number of shares. Whatever you know.</span></div>
+  <div class="qss-card"><div class="qss-num">3</div><b>Get your checkup</b>
+    <span>Growth, risk, crash tests and thousands of possible futures, each with an explanation.</span></div>
+</div>
+""", unsafe_allow_html=True)
+    explain("New to investing words? Read this first (30 seconds)",
             "- **Return** is how much you made. **Risk** is how bumpy the ride was.\n"
             "- The **Sharpe ratio** puts them together: return earned per unit of risk. Above 1 is strong.\n"
             "- **Stress tests** ask *what if*: rates jump, stocks crash, or 2008 happens again.\n"
             "- **Monte Carlo** simulates thousands of possible futures to show a range, not one guess.")
+    st.caption("Data: Yahoo Finance. Educational use only, not investment advice. "
+               "Pros: switch to **Advanced** at the top of the left panel for every setting.")
     st.stop()
+
+st.markdown("### 📈 Quant SharpeScope")
 
 try:
     with st.spinner("Downloading prices and crunching numbers..."):
@@ -207,20 +281,37 @@ except Exception as e:  # friendly message instead of a crash
 p, rk = a.summary.loc["Portfolio"], a.risk.loc["Portfolio"]
 
 # ---------------------------------------------------------------- summary
-st.header("Summary")
+st.header("Your checkup")
+sharpe = p["Sharpe"]
+grade = ("negative: safe T-bills would have done better" if sharpe < 0 else "weak" if sharpe < 0.5
+         else "decent" if sharpe < 1 else "strong" if sharpe < 2 else "excellent")
+st.markdown(f'<div class="qss-verdict">Your portfolio grew <b>{p["Annual Return"]:.1%} a year</b>. '
+            f'For the risk it took, that\'s <b>{grade}</b> (Sharpe ratio {sharpe:.2f}). '
+            f'Its worst drop from a high point was <b>{p["Max Drawdown"]:.1%}</b>.</div>',
+            unsafe_allow_html=True)
 c = st.columns(5)
-c[0].metric("Total return", f"{p['Total Return']:.1%}", f"{p['Annual Return']:.1%} a year", delta_color="off")
-c[1].metric("Sharpe ratio", f"{p['Sharpe']:.2f}")
-c[2].metric("Volatility", f"{p['Volatility']:.1%}")
-c[3].metric("Max drawdown", f"{p['Max Drawdown']:.1%}")
-c[4].metric(f"1-day VaR ({a.var_level:.0%})", f"${rk['1-Day VaR ($)']:,.0f}", f"-{rk['1-Day VaR']:.2%}",
-            delta_color="off")
-st.markdown("\n".join(f"- {md(line)}" for line in plain_english(a)))
+c[0].metric("Total return", f"{p['Total Return']:.1%}", f"{p['Annual Return']:.1%} a year", delta_color="off",
+            help="How much the portfolio grew over the whole period, and the yearly rate.")
+c[1].metric("Sharpe ratio", f"{sharpe:.2f}",
+            help="Return earned for each unit of risk. Below 0.5 is weak, above 1 is strong.")
+c[2].metric("Typical yearly swing", f"{p['Volatility']:.1%}",
+            help="Volatility: how far returns usually bounce around in a year. Lower = smoother ride.")
+c[3].metric("Worst drop", f"{p['Max Drawdown']:.1%}",
+            help="Max drawdown: the biggest fall from a high point to a low point.")
+c[4].metric(f"Bad-day loss ({a.var_level:.0%} VaR)", f"${rk['1-Day VaR ($)']:,.0f}", f"-{rk['1-Day VaR']:.2%}",
+            delta_color="off", help=f"On about 1 day in {round(1 / (1 - a.var_level))}, "
+                                    "you could lose more than this.")
+with st.expander("The full story in plain English", expanded=True):
+    st.markdown("\n".join(f"- {md(line)}" for line in plain_english(a)))
 for note in a.notes:
     st.caption(f"ℹ️ {md(note)}")
 
-tabs = st.tabs(["📈 Performance", "⚠️ Risk (VaR)", "🔮 Monte Carlo", "🌪️ Stress tests", "🎯 Optimizer",
-                "🔗 Correlation", "📋 Data", "📘 Glossary"])
+if st.button("↺ Start over"):
+    st.session_state.pop("params", None)
+    st.rerun()
+
+tabs = st.tabs(["Growth", "Risk", "Possible futures", "Crash tests", "Better mixes",
+                "How they move together", "Raw data", "Glossary"])
 
 # ---------------------------------------------------------------- performance
 with tabs[0]:
